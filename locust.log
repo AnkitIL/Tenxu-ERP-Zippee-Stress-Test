@@ -1,0 +1,16 @@
+[2025-09-26 19:17:20,189] Ankits-MacBook-Pro-2.local/INFO/locust.main: Starting web interface at http://0.0.0.0:8089 (accepting connections from all network interfaces)
+[2025-09-26 19:17:20,193] Ankits-MacBook-Pro-2.local/INFO/locust.main: Starting Locust 2.19.1
+[2025-09-26 19:17:20,193] Ankits-MacBook-Pro-2.local/INFO/locust.main: Locust is running with the UserClass Picker Enabled
+[2025-09-26 19:17:36,933] Ankits-MacBook-Pro-2.local/INFO/locust.main: Shutting down (exit code 0)
+[2025-09-26 19:17:40,042] Ankits-MacBook-Pro-2.local/INFO/locust.main: Starting web interface at http://0.0.0.0:8089 (accepting connections from all network interfaces)
+[2025-09-26 19:17:40,046] Ankits-MacBook-Pro-2.local/INFO/locust.main: Starting Locust 2.19.1
+[2025-09-26 19:17:40,046] Ankits-MacBook-Pro-2.local/INFO/locust.main: Locust is running with the UserClass Picker Enabled
+[2025-09-26 19:17:41,526] Ankits-MacBook-Pro-2.local/INFO/locust.main: Shutting down (exit code 0)
+[2025-09-26 19:18:20,251] Ankits-MacBook-Pro-2.local/INFO/locust.main: Starting web interface at http://0.0.0.0:8090 (accepting connections from all network interfaces)
+[2025-09-26 19:18:20,256] Ankits-MacBook-Pro-2.local/INFO/locust.main: Starting Locust 2.19.1
+[2025-09-26 19:18:20,256] Ankits-MacBook-Pro-2.local/INFO/locust.main: Locust is running with the UserClass Picker Enabled
+[2025-09-26 19:18:28,331] Ankits-MacBook-Pro-2.local/INFO/locust.main: Shutting down (exit code 0)
+[2025-09-26 19:18:41,149] Ankits-MacBook-Pro-2.local/INFO/locust.main: Starting web interface at http://0.0.0.0:8090 (accepting connections from all network interfaces)
+[2025-09-26 19:18:41,154] Ankits-MacBook-Pro-2.local/INFO/locust.main: Starting Locust 2.19.1
+[2025-09-26 19:18:41,154] Ankits-MacBook-Pro-2.local/INFO/locust.main: Locust is running with the UserClass Picker Enabled
+[2025-09-26 19:18:42,803] Ankits-MacBook-Pro-2.local/INFO/locust.main: Shutting down (exit code 0)

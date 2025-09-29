@@ -9,6 +9,7 @@ from config.settings import settings
 from utils.user_manager import user_manager
 from utils.order_coordinator import order_coordinator
 from users.saleor_user import SaleorUser
+from users.erp_user import ERPUser
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
@@ -29,10 +30,11 @@ if settings.users.GENERATE_CREDENTIALS:
 @events.test_start.add_listener
 def on_test_start(environment, **kwargs):
     """Called when the test starts"""
-    logger.info("🚀 Starting Saleor stress test")
+    logger.info("🚀 Starting Saleor-ERP stress test")
     logger.info(f"📊 Configuration: {settings.to_dict()}")
     logger.info(f"📋 Order Limits: Each user can create up to {settings.load.ORDERS_PER_USER} orders")
     logger.info(f"👥 Total Users: {settings.load.USER_COUNT} users will be spawned")
+    logger.info(f"🏭 ERP Users: Will process delivery notes for created orders")
     logger.info(f"⏱️  Test Duration: {settings.load.RUN_TIME}")
     
     # Clear previous order data
@@ -41,7 +43,7 @@ def on_test_start(environment, **kwargs):
 @events.test_stop.add_listener
 def on_test_stop(environment, **kwargs):
     """Called when the test stops"""
-    logger.info("Stopping Saleor stress test")
+    logger.info("Stopping Saleor-ERP stress test")
     
     # Log final statistics
     stats = order_coordinator.get_order_statistics()
@@ -55,5 +57,5 @@ def on_request(request_type, name, response_time, response_length, response, con
     else:
         logger.debug(f"Request completed: {name} - {response_time}ms")
 
-# Export only SaleorUser for Locust (ERP disabled for now)
-# SaleorUser is imported from users.saleor_user module
+# Export both SaleorUser and ERPUser for Locust
+# Both classes are imported from their respective modules

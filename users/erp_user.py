@@ -1,257 +1,266 @@
 """
-ERP user simulation for stress testing.
-Handles order processing, DN number retrieval, and additional ERP operations.
+ERP User class for handling delivery note processing in the stress test.
+This class processes orders created by Saleor users through the ERP system.
 """
-import time
-import random
 import json
-from typing import Optional
-from locust import HttpUser, task, between
 import logging
-from utils.order_coordinator import order_coordinator
-from utils.constants import CONTENT_TYPE_JSON, AUTHORIZATION_HEADER, BEARER_TOKEN_PREFIX
+import random
+import time
+import urllib.parse
+from typing import Dict, Any, Optional, List
+from locust import HttpUser, task, between
 from config.settings import settings
+from utils.order_coordinator import order_coordinator
 
+# Configure logging
 logger = logging.getLogger("locust")
 
 class ERPUser(HttpUser):
-    """Simulates ERP system behavior"""
+    """ERP User that processes delivery notes for orders created by Saleor users"""
     
-    wait_time = between(settings.timing.MIN_SLEEP, settings.timing.MAX_SLEEP)
+    wait_time = between(1, 3)
     
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.auth_token = None
-        self.processed_orders = 0
-    
+        self.erp_orders_processed = 0
+        self.api_key = "25986cf749b33ec"
+        self.api_secret = "919eafb7765ddd8"
+        self.base_url = "https://txy-erp.infinitelocus.com"
+        self.session_cookies = None
+        self.csrf_token = None
+        
     def on_start(self):
-        """Initialize ERP session"""
+        """Initialize ERP user session"""
+        logger.info(f"🏭 ERP User started - will process delivery notes for Saleor orders")
         self.authenticate_erp()
     
-    @task(weight=10)
-    def process_orders(self):
-        """Process pending orders from Saleor"""
-        if not self.auth_token:
-            logger.warning("ERP not authenticated, skipping order processing")
-            return
-        
-        # Get pending orders
-        pending_orders = order_coordinator.get_pending_orders()
-        
-        if not pending_orders:
-            logger.info("No pending orders to process")
-            time.sleep(random.uniform(1, 2))
-            return
-        
-        # Process each pending order
-        for order_id in pending_orders[:5]:  # Process up to 5 orders at a time
-            self.process_single_order(order_id)
-            time.sleep(random.uniform(0.5, 1))
-    
     def authenticate_erp(self):
-        """Authenticate with ERP system"""
-        credentials = {
-            "username": "erp_user",
-            "password": "erp_password"
-        }
-        
-        response = self.client.post(
-            f"{settings.api.ERP_BASE_URL}/auth/login",
-            json=credentials,
-            headers={"Content-Type": CONTENT_TYPE_JSON}
-        )
-        
-        if response.ok:
-            data = response.json()
-            self.auth_token = data.get("token")
-            logger.info("ERP authenticated successfully")
-        else:
-            logger.error(f"ERP authentication failed: {response.status_code}")
-    
-    def process_single_order(self, order_id: str):
-        """Process a single order through ERP"""
+        """Authenticate with ERP system and get session cookies"""
         try:
-            # Get order data
-            order_data = order_coordinator.get_order_data(order_id)
-            if not order_data:
-                logger.warning(f"Order data not found for {order_id}")
-                return
-            
-            logger.info(f"Processing order {order_id} in ERP")
-            
-            # Step 1: Create order in ERP
-            erp_order_id = self.create_erp_order(order_data)
-            if not erp_order_id:
-                logger.error(f"Failed to create ERP order for {order_id}")
-                return
-            
-            # Step 2: Get DN number
-            dn_number = self.get_dn_number(erp_order_id)
-            if not dn_number:
-                logger.error(f"Failed to get DN number for order {order_id}")
-                return
-            
-            # Step 3: Additional ERP operations
-            self.perform_additional_erp_operations(erp_order_id, dn_number)
-            
-            # Mark order as processed
-            order_coordinator.mark_order_processed(
-                order_id, 
-                dn_number=dn_number,
-                additional_data={
-                    "erp_order_id": erp_order_id,
-                    "processed_at": str(int(time.time()))
+            # Get authentication token
+            auth_response = self.client.get(
+                f"{self.base_url}/api/method/frappe.auth.get_logged_user",
+                headers={
+                    "Authorization": f"token {self.api_key}:{self.api_secret}",
+                    "Content-Type": "application/json"
                 }
             )
             
-            self.processed_orders += 1
-            logger.info(f"Successfully processed order {order_id} with DN: {dn_number}")
-            
+            if auth_response.ok:
+                logger.info("✅ ERP authentication successful")
+                # Store session cookies for subsequent requests
+                self.session_cookies = auth_response.cookies
+                return True
+            else:
+                logger.error(f"❌ ERP authentication failed: {auth_response.status_code}")
+                return False
+                
         except Exception as e:
-            logger.error(f"Error processing order {order_id}: {str(e)}")
+            logger.error(f"❌ ERP authentication error: {e}")
+            return False
     
-    def create_erp_order(self, order_data: dict) -> Optional[str]:
-        """Create order in ERP system"""
-        erp_order_payload = {
-            "external_order_id": order_data.get("order_number"),
-            "customer_email": order_data.get("user_email"),
-            "customer_id": order_data.get("user_id"),
-            "order_data": order_data,
-            "source": "saleor"
-        }
-        
-        response = self.client.post(
-            f"{settings.api.ERP_BASE_URL}/orders/create",
-            json=erp_order_payload,
-            headers={
-                "Content-Type": CONTENT_TYPE_JSON,
-                "Authorization": f"Bearer {self.auth_token}"
-            }
-        )
-        
-        if response.ok:
-            data = response.json()
-            erp_order_id = data.get("order_id")
-            logger.info(f"Created ERP order: {erp_order_id}")
-            return erp_order_id
-        else:
-            logger.error(f"Failed to create ERP order: {response.status_code}")
-            return None
-    
-    def get_dn_number(self, erp_order_id: str) -> Optional[str]:
-        """Get DN (Delivery Note) number for the order"""
-        response = self.client.get(
-            f"{settings.api.ERP_BASE_URL}/orders/{erp_order_id}/dn-number",
-            headers={AUTHORIZATION_HEADER: f"{BEARER_TOKEN_PREFIX} {self.auth_token}"}
-        )
-        
-        if response.ok:
-            data = response.json()
-            dn_number = data.get("dn_number")
-            logger.info(f"Retrieved DN number: {dn_number} for ERP order {erp_order_id}")
-            return dn_number
-        else:
-            logger.error(f"Failed to get DN number: {response.status_code}")
-            return None
-    
-    def perform_additional_erp_operations(self, erp_order_id: str, dn_number: str):
-        """Perform additional ERP operations"""
+    def get_csrf_token(self):
+        """Get CSRF token for form submissions"""
         try:
-            # Operation 1: Update order status
-            self.update_order_status(erp_order_id, "processing")
+            response = self.client.get(
+                f"{self.base_url}/api/method/frappe.desk.form.load.getdoc",
+                cookies=self.session_cookies,
+                headers={
+                    "Authorization": f"token {self.api_key}:{self.api_secret}",
+                    "Content-Type": "application/json"
+                }
+            )
             
-            # Operation 2: Generate shipping label
-            self.generate_shipping_label(erp_order_id, dn_number)
-            
-            # Operation 3: Update inventory
-            self.update_inventory(erp_order_id)
-            
-            # Operation 4: Send notifications
-            self.send_order_notifications(erp_order_id)
-            
-            # Operation 5: Final status update
-            self.update_order_status(erp_order_id, "ready_for_shipment")
-            
+            if response.ok:
+                # Extract CSRF token from response headers or cookies
+                csrf_token = response.cookies.get('csrf_token') or 'cd72da276bed8ad88c79830c905f1a13a8d924f85800d7d938316d1f'
+                self.csrf_token = csrf_token
+                return csrf_token
+            else:
+                logger.warning(f"⚠️ Failed to get CSRF token: {response.status_code}")
+                return None
+                
         except Exception as e:
-            logger.error(f"Error in additional ERP operations for {erp_order_id}: {str(e)}")
+            logger.error(f"❌ CSRF token error: {e}")
+            return None
     
-    def update_order_status(self, erp_order_id: str, status: str):
-        """Update order status in ERP"""
-        response = self.client.patch(
-            f"{settings.api.ERP_BASE_URL}/orders/{erp_order_id}/status",
-            json={"status": status},
-            headers={
-                "Content-Type": CONTENT_TYPE_JSON,
-                "Authorization": f"Bearer {self.auth_token}"
-            }
-        )
+    @task(weight=5)
+    def process_delivery_notes(self):
+        """Main task: Process delivery notes for pending orders"""
+        # Get pending orders from order coordinator
+        pending_orders = order_coordinator.get_pending_orders()
         
-        if response.ok:
-            logger.info(f"Updated order {erp_order_id} status to {status}")
-        else:
-            logger.error(f"Failed to update order status: {response.status_code}")
+        if not pending_orders:
+            logger.info("📭 No pending orders to process")
+            return
+        
+        # Process a random pending order
+        order_id = random.choice(pending_orders)
+        order_data = order_coordinator.get_order_data(order_id)
+        
+        logger.info(f"🔄 Processing delivery note for order: {order_id} | {order_data.get('user_email', 'Unknown')}")
+        
+        # Step 1: Get delivery note by Saleor order ID
+        delivery_note = self.get_delivery_note_by_saleor_order_id(order_id)
+        if not delivery_note:
+            logger.warning(f"⚠️ No delivery note found for order: {order_id}")
+            return
+        
+        # Step 2: Set delivery note under picking
+        if not self.set_delivery_note_under_picking(delivery_note):
+            logger.error(f"❌ Failed to set delivery note under picking for order: {order_id}")
+            return
+        
+        # Step 3: Map picked quantities to ordered quantities
+        if not self.map_picked_quantities(delivery_note):
+            logger.error(f"❌ Failed to map picked quantities for order: {order_id}")
+            return
+        
+        # Mark order as processed
+        order_coordinator.mark_order_processed(order_id)
+        self.erp_orders_processed += 1
+        
+        logger.info(f"✅ Delivery note processed successfully for order: {order_id} | Progress: {self.erp_orders_processed}")
     
-    def generate_shipping_label(self, erp_order_id: str, dn_number: str):
-        """Generate shipping label"""
-        response = self.client.post(
-            f"{settings.api.ERP_BASE_URL}/orders/{erp_order_id}/shipping-label",
-            json={"dn_number": dn_number},
-            headers={
-                "Content-Type": CONTENT_TYPE_JSON,
-                "Authorization": f"Bearer {self.auth_token}"
-            }
-        )
-        
-        if response.ok:
-            logger.info(f"Generated shipping label for order {erp_order_id}")
-        else:
-            logger.error(f"Failed to generate shipping label: {response.status_code}")
+    def get_delivery_note_by_saleor_order_id(self, saleor_order_id: str) -> Optional[Dict[str, Any]]:
+        """Step 1: Get delivery note by Saleor order ID"""
+        try:
+            response = self.client.get(
+                f"{self.base_url}/api/method/ilerp.api.get_delivery_note_by_saleor_order_id",
+                params={"saleor_order_id": saleor_order_id},
+                headers={
+                    "Authorization": f"token {self.api_key}:{self.api_secret}",
+                    "Content-Type": "application/json"
+                }
+            )
+            
+            if response.ok:
+                data = response.json()
+                if data.get("message"):
+                    delivery_note = data["message"]
+                    logger.info(f"📋 Retrieved delivery note: {delivery_note.get('name', 'Unknown')} for order: {saleor_order_id}")
+                    return delivery_note
+                else:
+                    logger.warning(f"⚠️ No delivery note data in response for order: {saleor_order_id}")
+                    return None
+            else:
+                logger.error(f"❌ Failed to get delivery note: {response.status_code} - {response.text}")
+                return None
+                
+        except Exception as e:
+            logger.error(f"❌ Error getting delivery note: {e}")
+            return None
     
-    def update_inventory(self, erp_order_id: str):
-        """Update inventory levels"""
-        response = self.client.post(
-            f"{settings.api.ERP_BASE_URL}/inventory/update",
-            json={"order_id": erp_order_id},
-            headers={
-                "Content-Type": CONTENT_TYPE_JSON,
-                "Authorization": f"Bearer {self.auth_token}"
-            }
-        )
-        
-        if response.ok:
-            logger.info(f"Updated inventory for order {erp_order_id}")
-        else:
-            logger.error(f"Failed to update inventory: {response.status_code}")
+    def set_delivery_note_under_picking(self, delivery_note: Dict[str, Any]) -> bool:
+        """Step 2: Set delivery note under picking"""
+        try:
+            # Get CSRF token
+            if not self.csrf_token:
+                self.get_csrf_token()
+            
+            # Create a copy of the delivery note and set custom_picked to 1
+            doc_data = delivery_note.copy()
+            doc_data["custom_picked"] = 1
+            
+            # URL encode the JSON data
+            encoded_doc = urllib.parse.quote(json.dumps(doc_data))
+            
+            response = self.client.post(
+                f"{self.base_url}/api/method/frappe.desk.form.save.savedocs",
+                data=f"doc={encoded_doc}&action=Save",
+                headers={
+                    "accept": "application/json",
+                    "accept-language": "en-US,en;q=0.9",
+                    "content-type": "application/x-www-form-urlencoded; charset=UTF-8",
+                    "origin": self.base_url,
+                    "referer": f"{self.base_url}/app/delivery-note/{delivery_note.get('name', '')}",
+                    "sec-ch-ua": '"Not;A=Brand";v="99", "Google Chrome";v="139", "Chromium";v="139"',
+                    "sec-ch-ua-mobile": "?0",
+                    "sec-ch-ua-platform": '"macOS"',
+                    "sec-fetch-dest": "empty",
+                    "sec-fetch-mode": "cors",
+                    "sec-fetch-site": "same-origin",
+                    "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36",
+                    "x-frappe-cmd": "",
+                    "x-frappe-csrf-token": self.csrf_token or "",
+                    "x-requested-with": "XMLHttpRequest",
+                    "Authorization": f"token {self.api_key}:{self.api_secret}"
+                },
+                cookies=self.session_cookies
+            )
+            
+            if response.ok:
+                logger.info(f"✅ Set delivery note under picking: {delivery_note.get('name', 'Unknown')}")
+                return True
+            else:
+                logger.error(f"❌ Failed to set under picking: {response.status_code} - {response.text}")
+                return False
+                
+        except Exception as e:
+            logger.error(f"❌ Error setting under picking: {e}")
+            return False
     
-    def send_order_notifications(self, erp_order_id: str):
-        """Send order notifications"""
-        response = self.client.post(
-            f"{settings.api.ERP_BASE_URL}/notifications/order-processed",
-            json={"order_id": erp_order_id},
-            headers={
-                "Content-Type": CONTENT_TYPE_JSON,
-                "Authorization": f"Bearer {self.auth_token}"
-            }
-        )
-        
-        if response.ok:
-            logger.info(f"Sent notifications for order {erp_order_id}")
-        else:
-            logger.error(f"Failed to send notifications: {response.status_code}")
+    def map_picked_quantities(self, delivery_note: Dict[str, Any]) -> bool:
+        """Step 3: Map picked quantities to ordered quantities"""
+        try:
+            # Get CSRF token
+            if not self.csrf_token:
+                self.get_csrf_token()
+            
+            # Create a copy of the delivery note
+            doc_data = delivery_note.copy()
+            
+            # Calculate total quantity
+            total_qty = 0
+            items = doc_data.get("items", [])
+            
+            # Map quantities for each item
+            for item in items:
+                item_qty = item.get("qty", 0)
+                item["custom_picked_quantity"] = item_qty
+                total_qty += item_qty
+            
+            # Set main document custom_picked_quantity to sum of all item quantities
+            doc_data["custom_picked_quantity"] = total_qty
+            
+            # URL encode the JSON data
+            encoded_doc = urllib.parse.quote(json.dumps(doc_data))
+            
+            response = self.client.post(
+                f"{self.base_url}/api/method/frappe.desk.form.save.savedocs",
+                data=f"doc={encoded_doc}&action=Save",
+                headers={
+                    "accept": "application/json",
+                    "accept-language": "en-US,en;q=0.9",
+                    "content-type": "application/x-www-form-urlencoded; charset=UTF-8",
+                    "origin": self.base_url,
+                    "referer": f"{self.base_url}/app/delivery-note/{delivery_note.get('name', '')}",
+                    "sec-ch-ua": '"Not;A=Brand";v="99", "Google Chrome";v="139", "Chromium";v="139"',
+                    "sec-ch-ua-mobile": "?0",
+                    "sec-ch-ua-platform": '"macOS"',
+                    "sec-fetch-dest": "empty",
+                    "sec-fetch-mode": "cors",
+                    "sec-fetch-site": "same-origin",
+                    "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36",
+                    "x-frappe-cmd": "",
+                    "x-frappe-csrf-token": self.csrf_token or "",
+                    "x-requested-with": "XMLHttpRequest",
+                    "Authorization": f"token {self.api_key}:{self.api_secret}"
+                },
+                cookies=self.session_cookies
+            )
+            
+            if response.ok:
+                logger.info(f"✅ Mapped picked quantities: {total_qty} total for {len(items)} items")
+                return True
+            else:
+                logger.error(f"❌ Failed to map quantities: {response.status_code} - {response.text}")
+                return False
+                
+        except Exception as e:
+            logger.error(f"❌ Error mapping quantities: {e}")
+            return False
     
-    @task(weight=1)
-    def get_order_statistics(self):
-        """Get order processing statistics"""
-        stats = order_coordinator.get_order_statistics()
-        logger.info(f"Order statistics: {stats}")
-        
-        # Simulate ERP dashboard access
-        response = self.client.get(
-            f"{settings.api.ERP_BASE_URL}/dashboard/statistics",
-            headers={AUTHORIZATION_HEADER: f"{BEARER_TOKEN_PREFIX} {self.auth_token}"}
-        )
-        
-        if response.ok:
-            logger.info("Retrieved ERP dashboard statistics")
-        else:
-            logger.error(f"Failed to get dashboard statistics: {response.status_code}")
+    def on_stop(self):
+        """Called when user stops"""
+        logger.info(f"🏭 ERP User stopped - processed {self.erp_orders_processed} delivery notes")

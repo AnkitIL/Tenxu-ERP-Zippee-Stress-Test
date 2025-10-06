@@ -24,65 +24,13 @@ class ERPUser(HttpUser):
         super().__init__(*args, **kwargs)
         self.erp_orders_processed = 0
         self.api_key = "25986cf749b33ec"
-        self.api_secret = "919eafb7765ddd8"
-        self.base_url = "https://txy-erp.infinitelocus.com"
-        self.session_cookies = None
+        self.api_secret = "708e727ac7256ef"
+        self.base_url = settings.api.ERP_BASE_URL
         self.csrf_token = None
         
     def on_start(self):
         """Initialize ERP user session"""
         logger.info(f"🏭 ERP User started - will process delivery notes for Saleor orders")
-        self.authenticate_erp()
-    
-    def authenticate_erp(self):
-        """Authenticate with ERP system and get session cookies"""
-        try:
-            # Get authentication token
-            auth_response = self.client.get(
-                f"{self.base_url}/api/method/frappe.auth.get_logged_user",
-                headers={
-                    "Authorization": f"token {self.api_key}:{self.api_secret}",
-                    "Content-Type": "application/json"
-                }
-            )
-            
-            if auth_response.ok:
-                logger.info("✅ ERP authentication successful")
-                # Store session cookies for subsequent requests
-                self.session_cookies = auth_response.cookies
-                return True
-            else:
-                logger.error(f"❌ ERP authentication failed: {auth_response.status_code}")
-                return False
-                
-        except Exception as e:
-            logger.error(f"❌ ERP authentication error: {e}")
-            return False
-    
-    def get_csrf_token(self):
-        """Get CSRF token for form submissions"""
-        try:
-            response = self.client.get(
-                f"{self.base_url}/api/method/frappe.desk.form.load.getdoc",
-                cookies=self.session_cookies,
-                headers={
-                    "Authorization": f"token {self.api_key}:{self.api_secret}",
-                    "Content-Type": "application/json"
-                }
-            )
-            
-            if response.ok:
-                # Extract CSRF token from response headers or cookies
-                csrf_token = response.cookies.get('csrf_token') or 'cd72da276bed8ad88c79830c905f1a13a8d924f85800d7d938316d1f'
-                self.csrf_token = csrf_token
-                return csrf_token
-            else:
-                logger.warning(f"⚠️ Failed to get CSRF token: {response.status_code}")
-                return None
-                
-        except Exception as e:
-            logger.error(f"❌ CSRF token error: {e}")
-            return None
     
     @task(weight=5)
     def process_delivery_notes(self):
@@ -106,14 +54,13 @@ class ERPUser(HttpUser):
             logger.warning(f"⚠️ No delivery note found for order: {order_id}")
             return
         
-        # Step 2: Set delivery note under picking
-        if not self.set_delivery_note_under_picking(delivery_note):
-            logger.error(f"❌ Failed to set delivery note under picking for order: {order_id}")
-            return
+        # Mark order as being processed to prevent reprocessing
+        order_coordinator.mark_order_processing(order_id)
         
-        # Step 3: Map picked quantities to ordered quantities
-        if not self.map_picked_quantities(delivery_note):
-            logger.error(f"❌ Failed to map picked quantities for order: {order_id}")
+        # Step 2-3: Atomic operation - Get data and set under picking with retry
+        if not self.process_delivery_note_atomic(delivery_note, order_id, max_retries=3):
+            # Mark as failed and remove from processing
+            order_coordinator.mark_order_failed(order_id)
             return
         
         # Mark order as processed
@@ -121,6 +68,89 @@ class ERPUser(HttpUser):
         self.erp_orders_processed += 1
         
         logger.info(f"✅ Delivery note processed successfully for order: {order_id} | Progress: {self.erp_orders_processed}")
+    
+    def process_delivery_note_atomic(self, delivery_note: str, order_id: str, max_retries: int = 3) -> bool:
+        """Atomic operation: Get data and set under picking with retry logic"""
+        
+        # Phase 1: Steps 2-3 (Get data + Set under picking) - With retry
+        logger.info(f"🔄 Phase 1: Getting data and setting under picking for order: {order_id}")
+        
+        for attempt in range(max_retries):
+            try:
+                logger.info(f"🔄 Phase 1 attempt {attempt + 1}/{max_retries} for order: {order_id}")
+                
+                # Step 1: Get fresh delivery note data
+                delivery_note_data = self.get_delivery_note_data(delivery_note)
+                if not delivery_note_data:
+                    logger.warning(f"⚠️ No delivery note data found for order: {order_id} (attempt {attempt + 1})")
+                    if attempt == max_retries - 1:
+                        logger.error(f"❌ Failed to get delivery note data after {max_retries} attempts")
+                        return False
+                    time.sleep(1)  # Wait before retry
+                    continue
+                
+                # Step 2: Set delivery note under picking
+                if not self.set_delivery_note_under_picking(delivery_note_data):
+                    logger.warning(f"⚠️ Failed to set under picking for order: {order_id} (attempt {attempt + 1})")
+                    if attempt == max_retries - 1:
+                        logger.error(f"❌ Failed to set under picking after {max_retries} attempts")
+                        return False
+                    time.sleep(1)  # Wait before retry
+                    continue
+                
+                # Phase 1 successful
+                logger.info(f"✅ Phase 1 completed: Under picking set for order: {order_id} (attempt {attempt + 1})")
+                break
+                
+            except Exception as e:
+                logger.error(f"❌ Error in Phase 1 for order {order_id} (attempt {attempt + 1}): {e}")
+                if attempt == max_retries - 1:
+                    logger.error(f"❌ Phase 1 failed after {max_retries} attempts")
+                    return False
+                time.sleep(1)  # Wait before retry
+        else:
+            # This runs if the for loop completes without breaking
+            logger.error(f"❌ Phase 1 failed after {max_retries} attempts")
+            return False
+        
+        # Phase 2: Steps 4-5 (Get fresh data + Map quantities) - With retry
+        logger.info(f"🔄 Phase 2: Mapping quantities for order: {order_id}")
+        
+        for attempt in range(max_retries):
+            try:
+                logger.info(f"🔄 Phase 2 attempt {attempt + 1}/{max_retries} for order: {order_id}")
+                
+                # Step 3: Get fresh data again for quantity mapping
+                delivery_note_data = self.get_delivery_note_data(delivery_note)
+                if not delivery_note_data:
+                    logger.warning(f"⚠️ No delivery note data for mapping for order: {order_id} (attempt {attempt + 1})")
+                    if attempt == max_retries - 1:
+                        logger.error(f"❌ Failed to get fresh data for mapping after {max_retries} attempts")
+                        return False
+                    time.sleep(1)  # Wait before retry
+                    continue
+                
+                # Step 4: Map picked quantities
+                if not self.map_picked_quantities(delivery_note_data):
+                    logger.warning(f"⚠️ Failed to map quantities for order: {order_id} (attempt {attempt + 1})")
+                    if attempt == max_retries - 1:
+                        logger.error(f"❌ Failed to map quantities after {max_retries} attempts")
+                        return False
+                    time.sleep(1)  # Wait before retry
+                    continue
+                
+                # Phase 2 successful
+                logger.info(f"✅ Phase 2 completed: Quantities mapped for order: {order_id} (attempt {attempt + 1})")
+                return True
+                
+            except Exception as e:
+                logger.error(f"❌ Error in Phase 2 for order {order_id} (attempt {attempt + 1}): {e}")
+                if attempt == max_retries - 1:
+                    logger.error(f"❌ Phase 2 failed after {max_retries} attempts")
+                    return False
+                time.sleep(1)  # Wait before retry
+        
+        return False
     
     def get_delivery_note_by_saleor_order_id(self, saleor_order_id: str) -> Optional[Dict[str, Any]]:
         """Step 1: Get delivery note by Saleor order ID"""
@@ -136,9 +166,16 @@ class ERPUser(HttpUser):
             
             if response.ok:
                 data = response.json()
+                logger.info(f"📋 Retrieved delivery note: {data}")
                 if data.get("message"):
-                    delivery_note = data["message"]
-                    logger.info(f"📋 Retrieved delivery note: {delivery_note.get('name', 'Unknown')} for order: {saleor_order_id}")
+                    message = data["message"]
+                    status = message.get("status")
+                    if status == "success":
+                        delivery_note = message.get("delivery_note")
+                    else:
+                        logger.warning(f"⚠️ No delivery note data in response for order: {saleor_order_id}")
+                        return None
+                    logger.info(f"📋 Retrieved delivery note: {delivery_note} for order: {saleor_order_id}")
                     return delivery_note
                 else:
                     logger.warning(f"⚠️ No delivery note data in response for order: {saleor_order_id}")
@@ -150,13 +187,74 @@ class ERPUser(HttpUser):
         except Exception as e:
             logger.error(f"❌ Error getting delivery note: {e}")
             return None
+        
+    def get_delivery_note_data(self, delivery_note: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Step 2: Get full delivery note data from ERP"""
+        try:
+            if not delivery_note:
+                logger.error("❌ No delivery note found")
+                return None
+            
+            
+            response = self.client.get(
+                f"{self.base_url}/api/resource/Delivery%20Note/{delivery_note}",
+                headers={
+                    "accept": "application/json",
+                    "accept-language": "en-US,en;q=0.9",
+                    "content-type": "application/json",
+                    "origin": self.base_url,
+                    "priority": "u=1, i",
+                    "referer": f"{self.base_url}/app/delivery-note/{delivery_note}",
+                    "sec-ch-ua": '"Not;A=Brand";v="99", "Google Chrome";v="139", "Chromium";v="139"',
+                    "sec-ch-ua-mobile": "?0",
+                    "sec-ch-ua-platform": '"macOS"',
+                    "sec-fetch-dest": "empty",
+                    "sec-fetch-mode": "cors",
+                    "sec-fetch-site": "same-origin",
+                    "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36",
+                    "x-frappe-csrf-token": "cd72da276bed8ad88c79830c905f1a13a8d924f85800d7d938316d1f",
+                    "x-requested-with": "XMLHttpRequest",
+                    "Authorization": f"token {self.api_key}:{self.api_secret}"
+                }
+            )
+            
+            if response.ok:
+                data = response.json()
+                if data.get("data"):
+                    logger.info(f"📋 Retrieved full delivery note data: {delivery_note}")
+                    return data["data"]
+                else:
+                    logger.warning(f"⚠️ No data found in delivery note response: {delivery_note}")
+                    return None
+            else:
+                logger.error(f"❌ Failed to get delivery note data: {response.status_code} - {response.text}")
+                return None
+                
+        except Exception as e:
+            logger.error(f"❌ Error getting delivery note data: {e}")
+            return None
     
     def set_delivery_note_under_picking(self, delivery_note: Dict[str, Any]) -> bool:
         """Step 2: Set delivery note under picking"""
         try:
-            # Get CSRF token
-            if not self.csrf_token:
-                self.get_csrf_token()
+            # Check if document is already submitted
+            docstatus = delivery_note.get("docstatus", 0)
+            if docstatus == 1:
+                logger.info(f"📋 Document already submitted (docstatus=1), checking if already under picking")
+                # Check if already under picking
+                if delivery_note.get("custom_picked") == 1:
+                    logger.info(f"✅ Document already under picking: {delivery_note.get('name', 'Unknown')}")
+                    return True
+                else:
+                    logger.warning(f"⚠️ Document is submitted but not under picking: {delivery_note.get('name', 'Unknown')}")
+                    # For submitted documents, we might need to use a different approach
+                    # For now, we'll skip this document
+                    return False
+            
+            # Check if already under picking
+            if delivery_note.get("custom_picked") == 1:
+                logger.info(f"✅ Document already under picking: {delivery_note.get('name', 'Unknown')}")
+                return True
             
             # Create a copy of the delivery note and set custom_picked to 1
             doc_data = delivery_note.copy()
@@ -185,8 +283,7 @@ class ERPUser(HttpUser):
                     "x-frappe-csrf-token": self.csrf_token or "",
                     "x-requested-with": "XMLHttpRequest",
                     "Authorization": f"token {self.api_key}:{self.api_secret}"
-                },
-                cookies=self.session_cookies
+                }
             )
             
             if response.ok:
@@ -203,9 +300,24 @@ class ERPUser(HttpUser):
     def map_picked_quantities(self, delivery_note: Dict[str, Any]) -> bool:
         """Step 3: Map picked quantities to ordered quantities"""
         try:
-            # Get CSRF token
-            if not self.csrf_token:
-                self.get_csrf_token()
+            # Check if document is already submitted
+            docstatus = delivery_note.get("docstatus", 0)
+            if docstatus == 1:
+                logger.info(f"📋 Document already submitted (docstatus=1), checking if quantities already mapped")
+                # Check if quantities already mapped
+                if delivery_note.get("custom_picked_quantity") and delivery_note.get("custom_picked_quantity") > 0:
+                    logger.info(f"✅ Quantities already mapped: {delivery_note.get('name', 'Unknown')}")
+                    return True
+                else:
+                    logger.warning(f"⚠️ Document is submitted but quantities not mapped: {delivery_note.get('name', 'Unknown')}")
+                    # For submitted documents, we might need to use a different approach
+                    # For now, we'll skip this document
+                    return False
+            
+            # Check if quantities already mapped
+            if delivery_note.get("custom_picked_quantity") and delivery_note.get("custom_picked_quantity") > 0:
+                logger.info(f"✅ Quantities already mapped: {delivery_note.get('name', 'Unknown')}")
+                return True
             
             # Create a copy of the delivery note
             doc_data = delivery_note.copy()
@@ -220,8 +332,9 @@ class ERPUser(HttpUser):
                 item["custom_picked_quantity"] = item_qty
                 total_qty += item_qty
             
+            doc_data["items"] = items
             # Set main document custom_picked_quantity to sum of all item quantities
-            doc_data["custom_picked_quantity"] = total_qty
+            doc_data["custom_picked_quantity"] = total_qty or doc_data.get("total_qty", 0)
             
             # URL encode the JSON data
             encoded_doc = urllib.parse.quote(json.dumps(doc_data))
@@ -246,8 +359,7 @@ class ERPUser(HttpUser):
                     "x-frappe-csrf-token": self.csrf_token or "",
                     "x-requested-with": "XMLHttpRequest",
                     "Authorization": f"token {self.api_key}:{self.api_secret}"
-                },
-                cookies=self.session_cookies
+                }
             )
             
             if response.ok:

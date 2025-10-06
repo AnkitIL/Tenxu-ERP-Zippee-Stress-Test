@@ -241,7 +241,7 @@ class SaleorUser(HttpUser):
             "input": {
                 "email": self.user_credentials["email"],
                 "password": self.user_credentials["password"],
-                "redirectUrl": "https://tenxyou.infinitelocus.com",
+                "redirectUrl": "https://preprod-ecomm.tenxyou.com",
                 "channel": "txy"
             }
         }

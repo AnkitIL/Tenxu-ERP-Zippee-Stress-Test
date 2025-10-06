@@ -30,11 +30,16 @@ if settings.users.GENERATE_CREDENTIALS:
 @events.test_start.add_listener
 def on_test_start(environment, **kwargs):
     """Called when the test starts"""
+    # Get user distribution
+    distribution = settings.get_user_distribution()
+    
     logger.info("🚀 Starting Saleor-ERP stress test")
     logger.info(f"📊 Configuration: {settings.to_dict()}")
     logger.info(f"📋 Order Limits: Each user can create up to {settings.load.ORDERS_PER_USER} orders")
-    logger.info(f"👥 Total Users: {settings.load.USER_COUNT} users will be spawned")
-    logger.info(f"🏭 ERP Users: Will process delivery notes for created orders")
+    logger.info(f"👥 User Distribution:")
+    logger.info(f"   🛒 Saleor Users: {distribution['saleor_users']}")
+    logger.info(f"   🏭 ERP Users: {distribution['erp_users']}")
+    logger.info(f"   📊 Total Users: {distribution['total_users']}")
     logger.info(f"⏱️  Test Duration: {settings.load.RUN_TIME}")
     
     # Clear previous order data
@@ -57,5 +62,36 @@ def on_request(request_type, name, response_time, response_length, response, con
     else:
         logger.debug(f"Request completed: {name} - {response_time}ms")
 
-# Export both SaleorUser and ERPUser for Locust
-# Both classes are imported from their respective modules
+# Create user classes with proper distribution
+# We'll use Locust's built-in user class system with custom weights
+
+class DistributedSaleorUser(SaleorUser):
+    """Saleor user with distribution control"""
+    weight = 1  # Will be set dynamically based on distribution
+
+class DistributedERPUser(ERPUser):
+    """ERP user with distribution control"""
+    weight = 1  # Will be set dynamically based on distribution
+
+# Set weights based on distribution
+def set_user_weights():
+    """Set user weights based on distribution settings"""
+    distribution = settings.get_user_distribution()
+    
+    # Calculate weights (proportional to desired counts)
+    total_users = distribution['total_users']
+    if total_users > 0:
+        saleor_weight = distribution['saleor_users']
+        erp_weight = distribution['erp_users']
+        
+        # Set the weights
+        DistributedSaleorUser.weight = saleor_weight
+        DistributedERPUser.weight = erp_weight
+        
+        logger.info(f"Set user weights - Saleor: {saleor_weight}, ERP: {erp_weight}")
+
+# Initialize weights
+set_user_weights()
+
+# Export both user classes for Locust
+# Locust will automatically distribute users based on weights
